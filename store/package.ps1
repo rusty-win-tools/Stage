@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $Directory = (Resolve-Path -LiteralPath $Directory).Path
 $packageVersion = "$Version.0"
-$minVersion = '10.0.17763.0'
+$minVersion = '10.0.18362.0'
 if ($ValidateOnly) {
     $identity = "PackagingTest.$App"
     $publisher = 'CN=Packaging Test'
