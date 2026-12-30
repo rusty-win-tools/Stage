@@ -151,10 +151,6 @@ impl Drop for Output {
     }
 }
 
-pub fn protect_console(hwnd: isize) -> bool {
-    hwnd != 0 && unsafe { SetWindowDisplayAffinity(hwnd as HWND, WDA_EXCLUDEFROMCAPTURE) != 0 }
-}
-
 fn create_window(state: &Shared) -> io::Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(null());

@@ -21,8 +21,14 @@ pub struct Composition {
 
 pub fn compose(scene: &Scene, feeds: &Feeds, size: [usize; 2]) -> Composition {
     let mut pixels = ColorImage::filled(size, Color32::BLACK);
+    let active = scene.layers.iter().any(|l| l.spotlight && l.enabled);
     for layer in scene.layers.iter().filter(|l| l.enabled) {
-        draw_layer(&mut pixels, layer, feeds);
+        let dim = if active && !layer.spotlight {
+            scene.dimming
+        } else {
+            0
+        };
+        draw_layer(&mut pixels, layer, feeds, dim);
     }
     let bgra = pixels
         .pixels
@@ -42,12 +48,15 @@ fn clear(image: &mut ColorImage, rect: Pixels) {
     }
 }
 
-fn draw_layer(out: &mut ColorImage, layer: &Layer, feeds: &Feeds) {
+fn draw_layer(out: &mut ColorImage, layer: &Layer, feeds: &Feeds, dim: u8) {
     let Some(slot) = layer.place.pixels(out.size, true) else {
         return;
     };
     // Even offline insets occlude the layers below them.
     clear(out, slot);
+    if dim >= 100 {
+        return;
+    }
     let Ok(image) = layer.image(feeds) else {
         return;
     };
@@ -64,12 +73,18 @@ fn draw_layer(out: &mut ColorImage, layer: &Layer, feeds: &Feeds) {
     let columns: Vec<_> = (0..dest.w)
         .map(|x| ox + (2 * x + 1) * src.w / (2 * dest.w))
         .collect();
+    let scale = |value: u8| ((u16::from(value) * u16::from(100 - dim) + 50) / 100) as u8;
     for y in 0..dest.h {
         let row = (oy + (2 * y + 1) * src.h / (2 * dest.h)) * image.area.w;
         let start = (dest.y + y) * out.size[0] + dest.x;
         let line = &mut out.pixels[start..start + dest.w];
         for (pixel, &x) in line.iter_mut().zip(&columns) {
-            *pixel = image.pixels.pixels[row + x];
+            let c = image.pixels.pixels[row + x];
+            *pixel = if dim == 0 {
+                c
+            } else {
+                Color32::from_rgb(scale(c.r()), scale(c.g()), scale(c.b()))
+            };
         }
     }
     for region in &layer.masks {
@@ -108,7 +123,7 @@ fn project_mask(mask: Pixels, crop: Pixels, dest: Pixels) -> Option<Pixels> {
 mod tests {
     use super::*;
     use crate::{
-        board::{Arrangement, synthetic},
+        board::{Arrangement, Spotlight, synthetic},
         feed::Feed,
         geometry::Region,
         source::Key,
@@ -121,6 +136,44 @@ mod tests {
             area: Region::FULL.pixels(size, true).unwrap(),
             pixels: Arc::new(ColorImage::new(size, pixels)),
         })
+    }
+
+    #[test]
+    fn spotlight_dims_the_composite_not_feeds_or_geometry_and_keeps_masks_black() {
+        let source = Color32::from_rgb(240, 180, 90);
+        let feeds = Feeds::from([
+            (Key::synthetic(1), feed([2, 1], vec![source; 2])),
+            (Key::synthetic(2), feed([2, 1], vec![Color32::RED; 2])),
+        ]);
+        let mut scene = Scene::new("Talk".into());
+        let mut first = synthetic(1, [2, 1]);
+        first.masks.push(Region {
+            right: 0.5,
+            ..Region::FULL
+        });
+        scene.commit(first, None);
+        scene.commit(synthetic(2, [2, 1]), None);
+        let original = scene.clone();
+        let before = compose(&scene, &feeds, [4, 1]).output;
+        scene.spotlight(Spotlight::Only(1));
+        scene.dimming = 50;
+        let frame = compose(&scene, &feeds, [4, 1]);
+        assert_eq!(
+            frame.output.bgra,
+            [0xff000000, 0xff785a2d, 0xffff0000, 0xffff0000]
+        );
+        assert_eq!(frame.preview.pixels[1], Color32::from_rgb(120, 90, 45));
+        scene.dimming = 100;
+        assert_eq!(compose(&scene, &feeds, [4, 1]).output.bgra[1], 0xff000000);
+        scene.spotlight(Spotlight::Toggle(0));
+        assert_eq!(compose(&scene, &feeds, [4, 1]).output.bgra, before.bgra);
+        scene.spotlight(Spotlight::Only(0));
+        scene.dimming = 0;
+        assert_eq!(compose(&scene, &feeds, [4, 1]).output.bgra, before.bgra);
+        scene.dimming = 80;
+        scene.spotlight(Spotlight::Clear);
+        assert_eq!(scene.layers, original.layers);
+        assert_eq!(compose(&scene, &feeds, [4, 1]).output.bgra, before.bgra);
     }
 
     #[test]

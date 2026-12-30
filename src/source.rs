@@ -51,6 +51,7 @@ impl Key {
             let tid = GetWindowThreadProcessId(window, &mut pid);
             if tid == 0
                 || pid == std::process::id()
+                || crate::privacy::marked(window)
                 || window == GetShellWindow()
                 || window == GetDesktopWindow()
                 || GetAncestor(window, GA_ROOT) != window

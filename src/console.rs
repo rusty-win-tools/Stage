@@ -1,5 +1,5 @@
 use crate::{
-    board::{Arrangement, Book, MAX_LAYERS, Scene},
+    board::{Arrangement, Book, MAX_LAYERS, Scene, Spotlight},
     compose::SIZE,
     feed::Feeds,
     geometry::{Region, fit},
@@ -16,6 +16,7 @@ pub enum Action {
     Remove(usize),
     Raise(usize),
     Lower(usize),
+    Spotlight(Spotlight),
 }
 
 #[derive(Default)]
@@ -69,6 +70,24 @@ impl Console {
             let n = self.selected;
             let can_duplicate = scene.layers.len() < MAX_LAYERS;
             let layer = scene.layers.get_mut(n)?;
+            if input.events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Key {
+                        key: Key::S,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            }) {
+                if input.consume_key(Modifiers::SHIFT, Key::S) {
+                    return Some(Action::Spotlight(Spotlight::Toggle(n)));
+                }
+                if input.consume_key(Modifiers::NONE, Key::S) {
+                    return Some(Action::Spotlight(Spotlight::Only(n)));
+                }
+            }
             if input.consume_key(Modifiers::NONE, Key::Enter) {
                 return Some(Action::Edit(n));
             }
@@ -126,12 +145,13 @@ impl Console {
                     }
                 });
             if before != book.active {
+                action = None;
                 self.select(0);
             }
             let scene = book.scene_mut();
             for (arrangement, label) in [
                 (Arrangement::Grid, "Grid"),
-                (Arrangement::Spotlight, "Spotlight"),
+                (Arrangement::Spotlight, "Lead"),
                 (Arrangement::Inset, "Inset"),
             ] {
                 if ui
@@ -170,6 +190,39 @@ impl Console {
             return action;
         }
         self.selected = self.selected.min(scene.layers.len() - 1);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding.x = 9.;
+            let i = self.selected;
+            let lit = scene.layers[i].spotlight;
+            let count = scene.layers.iter().filter(|l| l.spotlight).count();
+            if ui
+                .button("Spotlight only")
+                .on_hover_text("Keep this window bright and dim the others  (S)")
+                .clicked()
+            {
+                action = Some(Action::Spotlight(Spotlight::Only(i)));
+            }
+            if ui
+                .selectable_label(lit, if lit { "Exclude" } else { "Include" })
+                .on_hover_text("Toggle this window in the spotlight  (Shift+S or Shift+click)")
+                .clicked()
+            {
+                action = Some(Action::Spotlight(Spotlight::Toggle(i)));
+            }
+            ui.label("Dim others");
+            ui.spacing_mut().slider_width = (ui.available_width() - 190.).clamp(82., 175.);
+            ui.add(Slider::new(&mut scene.dimming, 0..=100).suffix("%"))
+                .on_hover_text(
+                    "Changes the preview and live output, not the source. Use masks for privacy.",
+                );
+            if ui
+                .add_enabled(count > 0, Button::new(format!("Clear ({count})")))
+                .on_hover_text("End spotlight and restore normal brightness for all regions")
+                .clicked()
+            {
+                action = Some(Action::Spotlight(Spotlight::Clear));
+            }
+        });
         let right = (ui.available_width() * 0.29).clamp(219., 285.);
         let width = (ui.available_width() - right - 16.).max(160.);
         let height = ui.available_height();
@@ -230,7 +283,9 @@ impl Console {
             if response.clicked() || response.secondary_clicked() || response.drag_started() {
                 self.selected = i;
             }
-            if response.double_clicked() {
+            if response.clicked() && ui.input(|input| input.modifiers.shift) {
+                *action = Some(Action::Spotlight(Spotlight::Toggle(i)));
+            } else if response.double_clicked() {
                 *action = Some(Action::Edit(i));
             }
             if response.drag_started()
@@ -257,6 +312,20 @@ impl Console {
             }
             response.context_menu(|ui| {
                 for (text, choice, enabled) in [
+                    (
+                        "Spotlight only",
+                        Action::Spotlight(Spotlight::Only(i)),
+                        true,
+                    ),
+                    (
+                        if layer.spotlight {
+                            "Exclude from spotlight"
+                        } else {
+                            "Include in spotlight"
+                        },
+                        Action::Spotlight(Spotlight::Toggle(i)),
+                        true,
+                    ),
                     ("Edit crop and masks", Action::Edit(i), true),
                     ("Connect another window", Action::Reconnect(i), true),
                     ("Duplicate region", Action::Duplicate(i), total < MAX_LAYERS),
@@ -271,7 +340,9 @@ impl Console {
                 }
             });
             let r = layer.place.within(frame);
-            let color = if self.selected == i {
+            let color = if layer.spotlight {
+                t.series[0]
+            } else if self.selected == i {
                 t.accent
             } else {
                 Color32::from_white_alpha(144)
@@ -286,7 +357,9 @@ impl Console {
             paint.rect_filled(
                 tag,
                 3,
-                if self.selected == i {
+                if layer.spotlight {
+                    t.series[0]
+                } else if self.selected == i {
                     t.accent
                 } else {
                     t.panel
@@ -297,7 +370,7 @@ impl Console {
                 Align2::CENTER_CENTER,
                 i + 1,
                 pulse_ui::bold(13.),
-                if self.selected == i {
+                if self.selected == i || layer.spotlight {
                     t.contrast
                 } else {
                     t.ink
@@ -321,10 +394,12 @@ impl Console {
             ui.spacing_mut().button_padding = vec2(7., 4.);
             ui.spacing_mut().item_spacing.x = 4.;
             for (i, layer) in scene.layers.iter().enumerate() {
-                let label = if layer.enabled {
-                    (i + 1).to_string()
-                } else {
+                let label = if !layer.enabled {
                     format!("–{}", i + 1)
+                } else if layer.spotlight {
+                    format!("•{}", i + 1)
+                } else {
+                    (i + 1).to_string()
                 };
                 let hover = format!("{}  ·  {}", layer.label, layer.status(&self.preview.feeds));
                 if ui
@@ -333,13 +408,16 @@ impl Console {
                     .clicked()
                 {
                     self.select(i);
+                    if ui.input(|input| input.modifiers.shift) {
+                        *action = Some(Action::Spotlight(Spotlight::Toggle(i)));
+                    }
                 }
             }
         });
         ui.add(
             Label::new(pulse_ui::small(
                 t,
-                "Drag to move  ·  Pull the corner to resize  ·  Double-click to edit",
+                "Shift+click to spotlight  ·  Drag to move  ·  Pull a corner to resize",
             ))
             .truncate(),
         );

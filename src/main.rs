@@ -8,7 +8,9 @@ mod feed;
 mod geometry;
 mod layouts;
 mod output;
+mod privacy;
 mod program;
+mod prompter;
 mod source;
 mod storage;
 mod wgc;
@@ -20,7 +22,9 @@ use editor::Editor;
 use feed::{Feeds, Worker};
 use geometry::Region;
 use output::Output;
+use privacy::PrivateWindow;
 use program::{Control, Mode, Status};
+use prompter::Prompter;
 use pulse_ui::{Latest, Palette, Shell, eframe, egui::*, native};
 use source::Picker;
 use std::sync::Arc;
@@ -54,7 +58,8 @@ struct App {
     page: usize,
     storage: Storage,
     console: Console,
-    protected: bool,
+    privacy: PrivateWindow,
+    prompter: Prompter,
     dialog: Option<Dialog>,
     submitted: Option<(usize, Scene)>,
     revision: u64,
@@ -66,7 +71,7 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, shell: Shell) -> Self {
         let ctx = &cc.egui_ctx;
-        let protected = output::protect_console(native::window(cc));
+        let privacy = PrivateWindow::new(native::window(cc));
         let output = Output::new(ctx).map_err(|e| e.to_string());
         let publisher = output.as_ref().ok().map(|out| out.publisher.clone());
         let incoming = Latest::new(ctx);
@@ -89,7 +94,8 @@ impl App {
             page: 0,
             storage,
             console: Console::default(),
-            protected,
+            privacy,
+            prompter: Prompter::default(),
             dialog: None,
             submitted: None,
             revision: 0,
@@ -136,6 +142,9 @@ impl App {
     }
 
     fn switch_keys(&mut self, ctx: &Context) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::P)) {
+            self.page = 2;
+        }
         let keys = [
             Key::Num1,
             Key::Num2,
@@ -184,6 +193,10 @@ impl App {
     }
 
     fn action(&mut self, ctx: &Context, action: Action) {
+        if let Action::Spotlight(change) = action {
+            self.storage.book.scene_mut().spotlight(change);
+            return;
+        }
         if let Action::Raise(i) | Action::Lower(i) = action {
             let to = if matches!(action, Action::Raise(_)) {
                 i + 1
@@ -218,7 +231,7 @@ impl App {
             }
             Action::Reconnect(i) => Dialog::Pick(Picker::new(ctx, Some(i)), None),
             Action::Remove(i) => Dialog::Remove(i),
-            Action::Raise(_) | Action::Lower(_) => unreachable!(),
+            Action::Raise(_) | Action::Lower(_) | Action::Spotlight(_) => unreachable!(),
         });
     }
 
@@ -397,6 +410,11 @@ fn guide(ui: &mut Ui, t: Palette, protected: bool) {
             }
         });
         pulse_ui::panel(ui, t, |ui| {
+            ui.label(pulse_ui::section("Spotlight & teleprompter"));
+            ui.label("Select a region and choose Spotlight only. Shift+click other regions to include or exclude their windows. Dim others changes the live composition, never the original windows. Clear restores normal brightness. Dimming is not redaction.");
+            ui.label("Type or import a script in Teleprompter and open the private reader by your webcam. The reader and console are never part of the output. Drag the reader to reposition it. Scripts are not saved.");
+        });
+        pulse_ui::panel(ui, t, |ui| {
             ui.label(pulse_ui::section("Source safeguards"));
             ui.label("Masks are fixed regions of a window, shared by its crops in the active layout. They do not track moving content. If the source changes size, review the crop before broadcasting it again. Restore minimized sources or reconnect closed ones.");
             ui.label("Layout settings are saved locally, not frames. On restart, connect each region explicitly. The console preview continues updating while the output is blank, frozen or closed.");
@@ -406,6 +424,9 @@ fn guide(ui: &mut Ui, t: Palette, protected: bool) {
             for (keys, action) in [
                 ("Ctrl+Alt+B / Ctrl+Alt+F", "Blank / freeze from any app while output is open"),
                 ("Ctrl+1…9", "Switch layouts"),
+                ("S / Shift+S", "Spotlight only / toggle selected window"),
+                ("Ctrl+P", "Teleprompter script and controls"),
+                ("Space / Home", "Play or pause / rewind in the reader"),
                 ("Ctrl+N / Ctrl+D", "Add source / duplicate region"),
                 ("Arrows / Shift+Arrows", "Move / resize the selected region"),
                 ("Enter / Delete", "Edit / remove region"),
@@ -436,6 +457,7 @@ impl eframe::App for App {
             &[
                 ("\u{e7f4}", "Console"),
                 ("\u{e8a9}", "Layouts"),
+                ("\u{e8a5}", "Teleprompter"),
                 ("\u{e72e}", "Privacy & keys"),
             ],
             "Ctrl+Alt+B   Blank\nCtrl+Alt+F   Freeze",
@@ -461,10 +483,12 @@ impl eframe::App for App {
                     }
                     _ => {}
                 },
-                _ => guide(ui, t, self.protected),
+                2 => self.prompter.editor(ui, t, &self.privacy),
+                _ => guide(ui, t, self.privacy.protected),
             }
         });
         self.show_dialog(ctx);
+        self.prompter.show_reader(ctx, t, &self.privacy);
         self.submit();
         self.storage.autosave(ctx);
         self.shell.finish(ctx);

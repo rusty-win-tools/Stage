@@ -27,6 +27,8 @@ pub struct Layer {
     pub zoom: f32,
     pub pan: [f32; 2],
     pub enabled: bool,
+    #[serde(default)]
+    pub spotlight: bool,
 }
 
 impl Layer {
@@ -40,6 +42,7 @@ impl Layer {
             zoom: 1.,
             pan: [0.5; 2],
             enabled: true,
+            spotlight: false,
         }
     }
 
@@ -97,11 +100,24 @@ pub enum Arrangement {
     Free,
 }
 
+#[derive(Clone, Copy)]
+pub enum Spotlight {
+    Only(usize),
+    Toggle(usize),
+    Clear,
+}
+
+fn default_dimming() -> u8 {
+    65
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     pub name: String,
     pub layers: Vec<Layer>,
     pub arrangement: Arrangement,
+    #[serde(default = "default_dimming")]
+    pub dimming: u8,
 }
 
 impl Scene {
@@ -110,6 +126,30 @@ impl Scene {
             name,
             layers: vec![],
             arrangement: Arrangement::Grid,
+            dimming: default_dimming(),
+        }
+    }
+
+    pub fn spotlight(&mut self, change: Spotlight) {
+        let (index, solo) = match change {
+            Spotlight::Only(i) => (i, true),
+            Spotlight::Toggle(i) => (i, false),
+            Spotlight::Clear => {
+                for layer in &mut self.layers {
+                    layer.spotlight = false;
+                }
+                return;
+            }
+        };
+        let selected = &self.layers[index];
+        let key = selected.key();
+        let lit = solo || !selected.spotlight;
+        for (i, layer) in self.layers.iter_mut().enumerate() {
+            if i == index || (key.is_some() && layer.key() == key) {
+                layer.spotlight = lit;
+            } else if solo {
+                layer.spotlight = false;
+            }
         }
     }
 
@@ -169,6 +209,7 @@ impl Scene {
         if let Some(key) = layer.key() {
             for peer in self.layers.iter_mut().filter(|l| l.key() == Some(key)) {
                 peer.masks.clone_from(&layer.masks);
+                layer.spotlight = peer.spotlight;
             }
         }
         if let Some(index) = replace {
@@ -229,6 +270,7 @@ impl Book {
             && self.scenes.iter().all(|scene| {
                 !scene.name.trim().is_empty()
                     && scene.name.chars().count() <= 48
+                    && scene.dimming <= 100
                     && scene.layers.len() <= MAX_LAYERS
                     && scene.layers.iter().all(Layer::valid)
             })
@@ -256,6 +298,46 @@ mod tests {
     use crate::{feed::Feed, geometry::Pixels};
     use pulse_ui::egui::{Color32, ColorImage};
     use std::sync::Arc;
+
+    #[test]
+    fn spotlight_tracks_the_same_window_through_copies_and_reordering() {
+        let mut scene = Scene::new("Demo".into());
+        scene.commit(synthetic(1, [4, 2]), None);
+        scene.commit(synthetic(2, [4, 2]), None);
+        scene.spotlight(Spotlight::Only(0));
+        scene.commit(synthetic(1, [4, 2]), None);
+        assert!(scene.layers[2].spotlight);
+        scene.layers.swap(0, 1);
+        scene.spotlight(Spotlight::Toggle(0));
+        assert!(scene.layers.iter().all(|layer| layer.spotlight));
+        scene.spotlight(Spotlight::Toggle(2));
+        assert!(scene.layers[0].spotlight);
+        assert!(!scene.layers[1].spotlight && !scene.layers[2].spotlight);
+        scene.remove(0);
+        assert!(scene.layers.iter().all(|layer| !layer.spotlight));
+    }
+
+    #[test]
+    fn old_layouts_open_undimmed_and_new_settings_never_restore_capture() {
+        let mut book = Book::default();
+        book.scene_mut().commit(synthetic(42, [2, 2]), None);
+        let mut old = serde_json::to_value(&book).unwrap();
+        let scene = &mut old["scenes"][0];
+        scene.as_object_mut().unwrap().remove("dimming");
+        scene["layers"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("spotlight");
+        book.scene_mut().layers[0].binding = None;
+        assert_eq!(serde_json::from_value::<Book>(old).unwrap(), book);
+        book.scene_mut().dimming = 82;
+        book.scene_mut().spotlight(Spotlight::Only(0));
+        let restored: Book = serde_json::from_slice(&serde_json::to_vec(&book).unwrap()).unwrap();
+        assert_eq!(restored, book);
+        assert!(restored.scene().targets().is_empty());
+        book.scene_mut().dimming = 101;
+        assert!(!book.valid());
+    }
 
     #[test]
     fn persisted_layout_keeps_edits_but_cannot_recapture() {
