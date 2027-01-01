@@ -110,11 +110,11 @@ public sealed partial class MainWindow
 
     private Grid RegionCanvas(StageState state, ListView list)
     {
-        var background = new Grid { Height = 275, Background = new SolidColorBrush(Colors.Black) };
+        var background = PreviewSurface(9d / 16);
         preview = new Image { Stretch = Stretch.Uniform };
         AutomationProperties.SetName(preview, "Masked layout preview");
         background.Children.Add(preview);
-        var canvas = new Canvas { IsTabStop = true };
+        var canvas = new Canvas { IsTabStop = true, UseSystemFocusVisuals = true };
         AutomationProperties.SetName(canvas, "Move a region with arrows or resize with Shift and arrows");
         background.Children.Add(canvas);
         var layers = state.Scene.Layers;
@@ -180,7 +180,7 @@ public sealed partial class MainWindow
             outlines[index] = outline;
             canvas.Children.Add(outline);
             AutomationProperties.SetName(outline, $"Region {index + 1}: {layer.Label}");
-            ToolTipService.SetToolTip(outline, layer.Label);
+            ToolTipService.SetToolTip(outline, $"{index + 1} · {layer.Label}\nDouble-click to edit crop and masks.");
             Point? origin = null;
             uint pointer = 0;
             bool resize = false;

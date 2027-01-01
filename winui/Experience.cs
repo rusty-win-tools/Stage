@@ -34,11 +34,11 @@ public sealed partial class MainWindow
     private readonly StackPanel presenter = Stack(), layouts = Stack();
     private readonly DispatcherTimer previewTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private readonly List<Transport> transports = [];
-    private readonly List<TextBlock> feedStatus = [];
+    private readonly List<(ListViewItem Row, TextBlock Status)> feedStatus = [];
     private readonly ScrollViewer presenterScroll = new();
     private StageState? stage;
     private OutputState output = new("Closed", 0, false, false, false);
-    private TextBlock? outputHint;
+    private TextBlock? outputHint, readiness;
     private CheckBox? liveEdits;
     private Image? preview;
     private int page, selected;
@@ -67,31 +67,35 @@ public sealed partial class MainWindow
         return box;
     }
 
-    private static StackPanel Line(params UIElement[] items)
+    private static StackPanel Lines(params UIElement[] items)
     {
-        var row = Stack(items);
-        row.Orientation = Orientation.Horizontal;
-        row.Spacing = 8;
-        return row;
+        var lines = Stack(items);
+        lines.Spacing = 4;
+        return lines;
     }
 
-    private static Grid Split(FrameworkElement left, FrameworkElement right, int width)
+    private static TextBlock Hint(string text) => new()
     {
-        var grid = new Grid { ColumnSpacing = 14 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width) });
-        Grid.SetColumn(right, 1);
-        grid.Children.Add(left);
-        grid.Children.Add(right);
-        return grid;
-    }
+        Text = text, Style = StyleFor("Caption"), TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.None
+    };
 
     private static TextBlock Wrap(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
     private static NumberBox Number(string header, double value, double min, double max) => new()
     {
-        Header = header, Width = 106, Minimum = min, Maximum = max, Value = value,
+        Header = header, Minimum = min, Maximum = max, Value = value,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
         SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
     };
+
+    private static Grid PreviewSurface(double heightRatio)
+    {
+        var surface = new Grid { Height = 280, Background = new SolidColorBrush(Microsoft.UI.Colors.Black) };
+        surface.SizeChanged += (_, e) =>
+        {
+            if (e.NewSize.Width > 0) surface.Height = Math.Clamp(e.NewSize.Width * heightRatio, 156, 450);
+        };
+        return surface;
+    }
 
     private static double Value(NumberBox box) => double.IsFinite(box.Value) ? box.Value :
         throw new InvalidOperationException("Complete all numeric fields.");
@@ -151,7 +155,7 @@ public sealed partial class MainWindow
             {
                 presenter.Children.Clear();
                 presenter.Children.Add(Card(Stack(Heading("Layouts unavailable"),
-                    Wrap("Your layout file has not been overwritten. Check the preview profile and retry."),
+                    Wrap("Your layout file has not been overwritten. Check Stage’s local settings and retry."),
                     ActionButton("Retry", () => Show(0)))));
                 throw;
             }
@@ -163,20 +167,28 @@ public sealed partial class MainWindow
         UpdateOutput();
     }
 
-    private StackPanel OutputControls()
+    private Panel OutputControls()
     {
-        Button Control(string caption, Func<Task> action)
+        Button Control(string caption, string hint, Func<Task> action)
         {
             var button = new Button { Content = caption };
+            ToolTipService.SetToolTip(button, hint);
             button.Click += async (_, _) => await GuardAsync(action);
             return button;
         }
-        var strip = new Transport(Label("Closed"), Control("Open output", () => Output(output.Mode == "Closed" ? "openOutput" : "closeOutput")),
-            Control("Go live…", () => Output("live")), Control("Freeze", () => Output("freeze")), Control("Blank", () => Output("blank")));
+        var mode = RustyUi.Cell("Closed");
+        AutomationProperties.SetLiveSetting(mode, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        var strip = new Transport(mode,
+            Control("Open output", "Toggle the separate Rusty Stage — Output window", () => Output(output.Mode == "Closed" ? "openOutput" : "closeOutput")),
+            Control("Go live…", "Review all visible regions in Presenter before going live", () => Output("live")),
+            Control("Freeze", "Hold the last presented frame", () => Output("freeze")),
+            Control("Blank", "Cut to black, even while frozen", () => Output("blank")));
         strip.Live.Style = StyleFor("AccentButtonStyle");
         transports.Add(strip);
         UpdateOutput();
-        return Line(strip.Mode, strip.Open, strip.Live, strip.Freeze, strip.Blank);
+        var indicator = RustyUi.Inset(mode);
+        indicator.Padding = new(10, 6, 10, 6);
+        return RustyUi.Toolbar(indicator, strip.Open, strip.Live, strip.Freeze, strip.Blank);
     }
 
     private void UpdateOutput()
@@ -184,8 +196,10 @@ public sealed partial class MainWindow
         bool opened = output.Mode != "Closed";
         foreach (var strip in transports)
         {
-            strip.Mode.Text = output.LiveEdits ? "Live · edits on" : output.Mode;
-            strip.Open.Content = opened ? "Close output" : "Open output";
+            string mode = output.LiveEdits ? "Live · edits on" : output.Mode;
+            if (strip.Mode.Text != mode) strip.Mode.Text = mode;
+            string toggle = opened ? "Close output" : "Open output";
+            if (!toggle.Equals(strip.Open.Content)) strip.Open.Content = toggle;
             strip.Open.IsEnabled = stage != null;
             strip.Live.IsEnabled = page == 0 && ready && !choosing && !busy && stage?.Draft == null &&
                 output.Mode is "Blank" or "Frozen";
@@ -199,10 +213,21 @@ public sealed partial class MainWindow
         }
         if (outputHint != null)
         {
-            outputHint.Text = output.PaintError ? "Output rendering failed and was blanked. Close and reopen the output." :
-                !opened ? "The separate output opens black. Review the composition, then choose Go live." :
-                $"{(output.BlankKey ? "Ctrl+Alt+B · Blank" : "Blank shortcut unavailable")}    " +
-                $"{(output.FreezeKey ? "Ctrl+Alt+F · Freeze" : "Freeze shortcut unavailable")}    Esc in output · Blank";
+            string hint = output.PaintError ? "Output rendering failed and was blanked. Close and reopen the output." :
+                !opened ? "Output opens black. Review the composition, then choose Go live." :
+                $"{(output.BlankKey ? "Ctrl+Alt+B · Blank" : "Blank shortcut unavailable")}     " +
+                $"{(output.FreezeKey ? "Ctrl+Alt+F · Freeze" : "Freeze shortcut unavailable")}     Esc in output · Blank";
+            if (outputHint.Text != hint) outputHint.Text = hint;
+        }
+        if (readiness != null && !choosing && stage is { Draft: null } state)
+        {
+            var layers = state.Scene.Layers;
+            string message = ready ? "Preview ready · all visible regions connected" :
+                !layers.Any(layer => layer.Enabled) ? "Show a region to prepare the output." :
+                layers.Where((layer, i) => layer.Enabled && state.Connected[i] == null).Any()
+                    ? "Reconnect or hide disconnected regions to go live."
+                    : "Waiting for visible regions. Check their status and review any changed crops.";
+            if (readiness.Text != message) readiness.Text = message;
         }
     }
 
@@ -271,7 +296,12 @@ public sealed partial class MainWindow
             int index = 0;
             foreach (var message in frame.GetProperty("rows").EnumerateArray())
             {
-                if (index < feedStatus.Count) feedStatus[index++].Text = message.ToString();
+                if (index >= feedStatus.Count) break;
+                var (row, statusText) = feedStatus[index++];
+                string text = message.ToString();
+                if (statusText.Text == text) continue;
+                statusText.Text = text;
+                AutomationProperties.SetHelpText(row, text);
             }
             ready = frame.GetProperty("ready").GetBoolean();
             UpdateOutput();
@@ -304,21 +334,39 @@ public sealed partial class MainWindow
         (protectedConsole ? "Capture exclusion is best effort." : "Console capture exclusion unavailable.") +
         " Share only Rusty Stage — Output, never the console, reader or display.";
 
-    private ScrollViewer PrivacyPage() => new()
+    private ScrollViewer PrivacyPage()
     {
-        Content = Stack(
-            Card(Stack(Heading("Share only Rusty Stage — Output"), Wrap(PrivacyNotice()),
-                Wrap("Open the black output and select that window in your meeting app. Review the composition, then go live. Drag the output to move it, resize its edges or double-click to maximize. Blank it before ending the share."))),
+        static Border Keys(string title, params (string Key, string Action)[] mappings)
+        {
+            var entries = Stack(Heading(title));
+            entries.Spacing = 8;
+            foreach (var (key, action) in mappings)
+                entries.Children.Add(RustyUi.Cells((Wrap(key), .76), (Hint(action), 1)));
+            return Card(entries);
+        }
+        var privacy = Stack(
+            Card(Stack(Heading("Before sharing"), Wrap(PrivacyNotice()),
+                Hint("Open the output and select its black window in your meeting app. Drag the surface to move it, resize its edges or double-click to maximize. Check the composition before going live."))),
             Card(Stack(Heading("What can appear"),
-                Wrap("Stage captures only the app windows you choose. Content, tabs, notifications and title bars can change. Never use a source that mirrors private windows. Masks stay fixed to the source, not the text. A resized source goes black until you review it."),
-                Wrap("Freeze holds the last presented frame, even while you edit the preview. Blank cuts to black. Neither resumes live output. Other sharing tools may cache frames or ignore capture exclusion."))),
+                Wrap("Stage captures only the app windows you choose. Tabs, notifications and title bars can change. Never select an app that mirrors a private window."),
+                RustyUi.Inset(Wrap("Masks stay fixed to the window, not the text. A resized source goes black until you review it. Dimming is not redaction.")),
+                Hint("Freeze holds the last presented frame, even while editing. Blank cuts to black. Neither resumes live output. Blank before ending a share. Other apps may cache frames or ignore capture exclusion."))),
             Card(Stack(Heading("Stored locally"),
-                Wrap("Layouts keep labels, visibility, crops, masks, zoom and placement. They do not store window identities, scripts or frames. Reconnect sources after reopening. Worksets can retain script paths you explicitly save."))),
-            Card(Stack(Heading("Keyboard"),
-                Wrap("Ctrl+Alt+B blanks and Ctrl+Alt+F freezes while output is open. Check the Presenter page for conflicts. Esc in the output blanks it."),
-                Wrap("Ctrl+N adds a source. Ctrl+D duplicates. Enter edits crop and masks. Delete removes. Arrows move; Shift+arrows resize. S spotlights; Shift+S toggles inclusion."),
-                Wrap("Ctrl+Shift+1…9 switches layouts. Ctrl+F searches the picker. Ctrl+P opens Teleprompter. Space, Home and Esc in the reader play or pause, rewind and close."))))
-    };
+                Wrap("Layouts keep labels, visibility, crops, masks, zoom and placement. Reconnect sources after reopening."),
+                Hint("Window identities, scripts and frames aren’t saved. Worksets can retain script paths you explicitly save."))));
+        var shortcuts = Stack(
+            Keys("While output is open", ("Ctrl+Alt+B", "Blank globally"), ("Ctrl+Alt+F", "Freeze globally"),
+                ("Esc in output", "Blank the output")),
+            Hint("Presenter shows if another app blocks a global shortcut. The output buttons still work."),
+            Keys("Presenter", ("Ctrl+Shift+1…9", "Switch layouts"), ("Ctrl+N", "Add a source"),
+                ("Ctrl+F", "Search the window picker"), ("Esc", "Leave the picker or cancel a draft"),
+                ("Ctrl+D", "Duplicate the selected region"), ("Enter", "Edit crop and masks"),
+                ("Delete", "Review removal"), ("Arrows", "Move a region"), ("Shift+arrows", "Resize a region"),
+                ("S", "Spotlight only"), ("Shift+S", "Toggle spotlight inclusion")),
+            Keys("Teleprompter", ("Ctrl+P", "Open Teleprompter"), ("Space in reader", "Play or pause"),
+                ("Home in reader", "Rewind"), ("Esc in reader", "Close the reader")));
+        return new ScrollViewer { Content = RustyUi.Pair(privacy, shortcuts, 720) };
+    }
 
     private void DrawPresenter(StageState state)
     {
@@ -328,60 +376,93 @@ public sealed partial class MainWindow
         presenterScroll.ChangeView(null, 0, null, true);
         feedStatus.Clear();
         preview = null;
+        readiness = null;
         liveEdits = null;
         pickerSearch = null;
         var scene = state.Scene;
         var layers = scene.Layers;
-        var name = new ComboBox { Width = 190, ItemsSource = state.Names, SelectedIndex = state.Active };
+        var name = new ComboBox
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = state.Names, SelectedIndex = state.Active
+        };
         AutomationProperties.SetName(name, "Current layout");
+        ToolTipService.SetToolTip(name, $"{scene.Name} · Ctrl+Shift+{state.Active + 1}");
         name.SelectionChanged += async (_, _) =>
         {
             if (name.SelectedIndex >= 0 && name.SelectedIndex != state.Active)
                 await GuardAsync(() => Change(new { op = "select", revision = state.Revision, index = name.SelectedIndex }));
         };
-        var commands = Line();
+        var commands = RustyUi.Toolbar();
+        if (layers.Length < 8)
+        {
+            var add = ActionButton("Add source…", () => Choose(null), true);
+            ToolTipService.SetToolTip(add, "Choose a visible window (Ctrl+N)");
+            commands.Children.Add(add);
+        }
         if (state.Bound)
             commands.Children.Add(ActionButton("Disconnect all…", async () =>
             {
                 if (await ConfirmAsync("Stop capture?", "Blank the output and disconnect every window in all layouts. Saved crops and masks are kept.", "Disconnect"))
                     await Change(new { op = "disconnect", revision = state.Revision });
             }));
-        if (layers.Length < 8) commands.Children.Add(ActionButton("Add source…", () => Choose(null), true));
-        presenter.Children.Add(Row(name, Caption($"{layers.Length} / 8 regions"), commands));
-        outputHint = Wrap("");
-        presenter.Children.Add(Stack(Wrap(PrivacyNotice()), outputHint));
-        UpdateOutput();
+        var selector = Row(new FontIcon { Glyph = "\uE8A9", FontSize = 18 }, name, RustyUi.Badge($"{layers.Length} / 8 regions"));
+        presenter.Children.Add(RustyUi.Pair(selector, commands, 610, 1.16));
+        outputHint = Hint("");
+        presenter.Children.Add(Lines(Wrap(PrivacyNotice()), outputHint));
         if (layers.Length == 0)
         {
-            presenter.Children.Add(Card(Stack(Heading("Prepare a private composition"),
-                Wrap("Choose an app window, crop its image and draw solid masks over private areas. Stage does not record, transmit or save frames. You reconnect each source when reopening."),
-                ActionButton("Choose a window…", () => Choose(null), true))));
+            presenter.Children.Add(RustyUi.Empty("\uE7F4", "This layout has no regions",
+                "Use Add source (Ctrl+N) to choose a window. Crop its private preview and cover sensitive areas with solid masks before applying. Stage never records, transmits or saves frames. Reconnect each source after reopening."));
+            UpdateOutput();
             return;
         }
-        Button Arrange(string title, string mode) => ActionButton(title,
-            () => Change(new { op = "arrange", arrangement = mode, revision = state.Revision }), scene.Arrangement == mode);
-        var list = new ListView { MaxHeight = 200, SelectionMode = ListViewSelectionMode.Single };
+        Button Arrange(string title, string mode, string hint)
+        {
+            var button = ActionButton(title,
+                () => Change(new { op = "arrange", arrangement = mode, revision = state.Revision }), scene.Arrangement == mode);
+            ToolTipService.SetToolTip(button, hint);
+            AutomationProperties.SetName(button, scene.Arrangement == mode ? $"{title}, current arrangement" : title);
+            return button;
+        }
+        var list = new ListView { MaxHeight = 220, SelectionMode = ListViewSelectionMode.Single };
         AutomationProperties.SetName(list, "Regions, back to front");
         var background = RegionCanvas(state, list);
         var snap = new CheckBox { Content = "Snap 5%", IsChecked = snapRegions };
         snap.Click += (_, _) => snapRegions = snap.IsChecked == true;
-        liveEdits = new CheckBox { Content = "Allow immediate layout changes on Go live", IsChecked = output.LiveEdits };
+        liveEdits = new CheckBox { Content = Wrap("Send edits immediately when live"), IsChecked = output.LiveEdits };
+        readiness = Hint("");
+        var arrange = RustyUi.Toolbar(Arrange("Grid", "Grid", "Tile all regions evenly"),
+            Arrange("Lead", "Spotlight", "Enlarge the first region"), Arrange("Inset", "Inset", "Layer regions over the first"),
+            snap);
+        if (scene.Arrangement == "Free") arrange.Children.Add(RustyUi.Badge("Freeform"));
+        var composition = Card(Stack(arrange, background, Lines(readiness,
+            Hint("Drag to move · lower-right corner to resize · Shift+click to include in spotlight · right-click for more")),
+            RustyUi.Inset(Lines(liveEdits, Hint("Otherwise, layout edits blank the output. Private source previews always freeze live output.")))));
         var dim = Number("Dim others %", scene.Dimming, 0, 100);
-        var left = Stack(Line(Arrange("Grid", "Grid"), Arrange("Lead", "Spotlight"), Arrange("Inset", "Inset"), snap),
-            background, Wrap("Drag to move · pull a corner to resize · Shift+click to spotlight · right-click for region actions"),
-            liveEdits, Wrap("Otherwise, edits blank live output. Private source previews always freeze it."),
-            Heading("Spotlight"), Wrap("Dimming is not redaction. Use masks to hide private content."),
-            Line(dim, ActionButton("Set", () => Change(new { op = "dim", revision = state.Revision, dimming = (int)Value(dim) })),
-                ActionButton("Clear", () => Change(new { op = "clear", revision = state.Revision }))));
+        var applyDim = ActionButton("Set", () => Change(new { op = "dim", revision = state.Revision, dimming = (int)Value(dim) }));
+        var clear = ActionButton("Clear spotlight", () => Change(new { op = "clear", revision = state.Revision }));
+        clear.IsEnabled = layers.Any(layer => layer.Spotlight);
+        var dimming = RustyUi.Toolbar(applyDim, clear);
+        dimming.VerticalAlignment = VerticalAlignment.Bottom;
+        var left = Stack(composition, Card(Stack(Lines(Heading("Spotlight"),
+            Hint("Dimming is not redaction. Use masks to hide private content.")), RustyUi.Pair(dim, dimming, 348, .64))));
+        static Grid Columns(string title, string masks, string zoom, bool header = false) =>
+            RustyUi.Cells((RustyUi.Cell(title, muted: header), 2.3), (RustyUi.Cell(masks, true, header), 1),
+                (RustyUi.Cell(zoom, true, header), 1));
+        var columns = Columns("Back to front", "Masks", "Zoom", true);
+        columns.Margin = new(12, 0, 14, 0);
         for (int i = 0; i < layers.Length; i++)
         {
             int id = i;
             var l = layers[i];
-            var status = Caption(!l.Enabled ? "Hidden" : state.Connected[i] == null ? "Disconnected" : "Connecting…");
-            feedStatus.Add(status);
-            var body = Stack(Label($"{i + 1}   {(l.Spotlight ? "● " : "")}{l.Label}"), status);
-            body.Spacing = 2;
-            var row = new ListViewItem { Content = body, ContextFlyout = RegionMenu(state, id) };
+            var status = RustyUi.Cell(!l.Enabled ? "Hidden" : state.Connected[i] == null ? "Disconnected" : "Connecting…", muted: true);
+            var title = $"{i + 1}  {(l.Spotlight ? "● " : "")}{l.Label}";
+            var body = Lines(Columns(title, l.Masks.Length.ToString(), $"{l.Zoom:0.##}×"), status);
+            var row = new ListViewItem { Content = body, Style = StyleFor("ResultItem"), ContextFlyout = RegionMenu(state, id) };
+            AutomationProperties.SetName(row, $"Region {i + 1}: {l.Label}{(l.Spotlight ? ", in spotlight" : "")}, {l.Masks.Length} masks, zoom {l.Zoom:0.##}");
+            AutomationProperties.SetHelpText(row, status.Text);
+            feedStatus.Add((row, status));
             row.Tapped += async (_, _) =>
             {
                 if (Pressed(VirtualKey.Shift)) await GuardAsync(() => EditRegion(state, id, "include"));
@@ -395,11 +476,15 @@ public sealed partial class MainWindow
             selected = list.SelectedIndex;
             detail.Children.Clear();
             detail.Children.Add(Inspector(state, selected));
+            if (list.IsLoaded) list.ScrollIntoView(list.SelectedItem);
         };
         list.SelectedIndex = Math.Min(selected, layers.Length - 1);
-        var right = Card(Stack(Heading("Regions"), list, detail));
-        right.Padding = new(14);
-        presenter.Children.Add(Split(left, right, 300));
+        list.Loaded += (_, _) => list.ScrollIntoView(list.SelectedItem);
+        var right = Card(Stack(Heading("Regions"), Lines(columns, list), detail));
+        right.Padding = new(12);
+        right.VerticalAlignment = VerticalAlignment.Top;
+        presenter.Children.Add(RustyUi.Pair(left, right, 752, 1.5));
+        UpdateOutput();
     }
 
     private MenuFlyout RegionMenu(StageState state, int index)
@@ -446,25 +531,31 @@ public sealed partial class MainWindow
         zoom.SmallChange = 0.1;
         var x = Number("Pan X %", layer.Pan[0] * 100, 0, 100);
         var y = Number("Pan Y %", layer.Pan[1] * 100, 0, 100);
+        var reset = ActionButton("Reset zoom", () => Change(new
+        {
+            op = "transform", revision = state.Revision, index, place = layer.Place, zoom = 1, pan = new[] { 0.5, 0.5 }
+        }));
+        reset.VerticalAlignment = VerticalAlignment.Bottom;
+        var apply = ActionButton("Apply transform", () => Change(new
+        {
+            op = "transform", revision = state.Revision, index, place = Edges(edges),
+            zoom = Value(zoom), pan = new[] { Value(x) / 100, Value(y) / 100 }
+        }), true);
         var transform = new Expander
         {
             Header = "Position and zoom", HorizontalAlignment = HorizontalAlignment.Stretch,
-            Content = Stack(Line(edges[0], edges[1]), Line(edges[2], edges[3]),
-                Line(zoom, ActionButton("Reset zoom", () => Change(new
-                {
-                    op = "transform", revision = state.Revision, index, place = layer.Place, zoom = 1, pan = new[] { 0.5, 0.5 }
-                }))), Line(x, y),
-                ActionButton("Apply transform", () => Change(new
-                {
-                    op = "transform", revision = state.Revision, index, place = Edges(edges),
-                    zoom = Value(zoom), pan = new[] { Value(x) / 100, Value(y) / 100 }
-                })))
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = Stack(Hint("Set region edges as percentages of the output."), EdgeFields(edges),
+                Hint("Zoom and pan stay inside the approved crop."), RustyUi.Pair(zoom, reset, 220),
+                RustyUi.Pair(x, y, 216), apply)
         };
-        return Stack(Caption(state.Connected[index] ?? "Select the original window again."),
-            Line(crop, ActionButton(layer.Enabled ? "Hide" : "Show", () => Edit("show")), menu),
-            Line(ActionButton("Spotlight only", () => Edit("spotlight")),
-                ActionButton(layer.Spotlight ? "Exclude" : "Include", () => Edit("include"))),
-            Caption($"{layer.Masks.Length} masks · {layer.Zoom:0.##}× zoom"), transform);
+        var details = Lines(Wrap($"{index + 1} · {layer.Label}"),
+            Hint(state.Connected[index] ?? "Select the original window again."));
+        var include = ActionButton(layer.Spotlight ? "Exclude" : "Include", () => Edit("include"));
+        ToolTipService.SetToolTip(include, "Toggle this window in the spotlight (Shift+S)");
+        return Stack(RustyUi.Inset(details),
+            RustyUi.Toolbar(crop, ActionButton(layer.Enabled ? "Hide" : "Show", () => Edit("show")), menu),
+            RustyUi.Toolbar(ActionButton("Spotlight only", () => Edit("spotlight")), include), transform);
     }
 
     private void DrawLayouts(StageState state)
@@ -501,13 +592,16 @@ public sealed partial class MainWindow
         }
         var create = ActionButton("New layout…", () => NameLayout("new"), true);
         create.IsEnabled = state.Names.Length < 9;
-        layouts.Children.Add(Card(Stack(Row(new FontIcon { Glyph = "\uE73E" }, Label($"Active · {state.Scene.Name}"), create),
-            Wrap("Ctrl+Shift+1…9 switches layouts. Changes affect output if immediate live edits are on. Only layout settings are stored. Window identities, images, scripts and live state are not saved."))));
+        layouts.Children.Add(Lines(Row(RustyUi.Badge($"{state.Names.Length} / 9"), RustyUi.Cell($"Active · {state.Scene.Name}"), create),
+            Hint("Ctrl+Shift+1…9 switches layouts. Changes reach the output immediately if live edits are on."),
+            Hint("Only layout settings are saved, not window identities, frames, scripts or live state. Reconnect after reopening.")));
+        var cards = new List<Border>();
         for (int i = 0; i < state.Names.Length; i++)
         {
             int id = i;
             var data = state.Layouts[i];
-            var map = new Canvas { Width = 96, Height = 54, Background = new SolidColorBrush(Microsoft.UI.Colors.Black) };
+            var map = new Canvas { Width = 160, Height = 90, Background = new SolidColorBrush(Microsoft.UI.Colors.Black) };
+            AutomationProperties.SetName(map, $"Placement of regions in {state.Names[i]}");
             foreach (var region in data.Regions)
             {
                 var area = region.Place;
@@ -515,14 +609,15 @@ public sealed partial class MainWindow
                 {
                     Width = Math.Max(1, map.Width * (area.Right - area.Left) - 2),
                     Height = Math.Max(1, map.Height * (area.Bottom - area.Top) - 2),
+                    BorderThickness = new(1), BorderBrush = map.Background,
                     Background = (Brush)Application.Current.Resources["PreviewAccent"], Opacity = region.Enabled ? .85 : .22
                 };
                 Canvas.SetLeft(block, map.Width * area.Left + 1);
                 Canvas.SetTop(block, map.Height * area.Top + 1);
                 map.Children.Add(block);
             }
-            var commands = Line(ActionButton(id == state.Active ? "Current" : "Switch", () =>
-                id == state.Active ? ShowPresenter() : Change(new { op = "select", revision = state.Revision, index = id }, true)),
+            var commands = RustyUi.Toolbar(ActionButton(id == state.Active ? "Presenter" : "Switch", () =>
+                id == state.Active ? ShowPresenter() : Change(new { op = "select", revision = state.Revision, index = id }, true), id == state.Active),
                 ActionButton("Rename…", () => NameLayout("rename", id)));
             if (state.Names.Length < 9) commands.Children.Add(ActionButton("Copy…", () => NameLayout("copy", id)));
             if (state.Names.Length > 1) commands.Children.Add(ActionButton("Delete…", async () =>
@@ -531,9 +626,19 @@ public sealed partial class MainWindow
                 if (await ConfirmAsync("Delete layout?", $"Remove {state.Names[id]} and all its regions?", "Delete"))
                     await Change(new { op = "deleteLayout", index = id, revision = state.Revision });
             }));
-            layouts.Children.Add(Card(Row(map, Stack(Label($"{i + 1} · {state.Names[i]}"),
-                Caption($"{data.Connected} / {data.Regions.Length} linked")), commands)));
+            var name = RustyUi.Cell(state.Names[i]);
+            name.Style = StyleFor("SectionTitle");
+            var shortcut = RustyUi.Badge($"Ctrl+Shift+{i + 1}");
+            var summary = Lines(name, Hint(data.Regions.Length == 0 ? "Add a source in Presenter." :
+                $"{data.Connected} / {data.Regions.Length} linked · {data.Regions.Count(r => r.Enabled)} visible"), shortcut);
+            FrameworkElement geometry = data.Regions.Length == 0
+                ? RustyUi.Inset(Hint("No regions"))
+                : new Viewbox { Child = map, Stretch = Stretch.Uniform, MaxHeight = 105 };
+            var tile = Card(Stack(RustyUi.Cells((geometry, .9), (summary, 1)), commands));
+            AutomationProperties.SetName(tile, id == state.Active ? $"{state.Names[i]}, active layout" : state.Names[i]);
+            cards.Add(tile);
         }
+        layouts.Children.Add(RustyUi.Tiles(cards, 352, 3));
 
         Task ShowPresenter() { GoTo(0); return Task.CompletedTask; }
     }

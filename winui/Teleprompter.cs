@@ -11,15 +11,15 @@ namespace RustyPreview;
 
 public sealed partial class MainWindow
 {
-    private sealed record ReaderControls(Button Play, Slider Position, NumberBox Speed, NumberBox Font);
+    private sealed record ReaderControls(Button Play, Slider Position, NumberBox Speed, NumberBox Font, TextBlock Progress);
     private readonly TextBox script = new()
     {
         AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, PlaceholderText = "Type or paste your script…",
-        Header = "Private script · not saved", MinHeight = 215, MaxHeight = 380, MaxLength = 64_000,
+        MinHeight = 220, MaxLength = 64_000,
         IsSpellCheckEnabled = false, IsTextPredictionEnabled = false
     };
     private readonly DispatcherTimer readerTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
-    private readonly TextBlock scriptCount = new();
+    private readonly TextBlock readerStatus = new() { TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
     private Window? reader;
     private ScrollViewer? readerScroll;
     private TextBlock? readerText;
@@ -30,6 +30,23 @@ public sealed partial class MainWindow
 
     private ScrollViewer ScriptPage()
     {
+        AutomationProperties.SetName(script, "Private script, not saved");
+        var scriptCount = RustyUi.Cell("0 / 32,000", numeric: true, muted: true);
+        var open = Command("Open reader", OpenReader, true);
+        var camera = Command("By camera", CenterReader);
+        var clear = ActionButton("Clear…", async () =>
+        {
+            if (script.Text.Length > 0 && await ConfirmAsync("Clear script?", "This script has no saved copy in Stage.", "Clear"))
+                script.Text = "";
+        });
+        void EnableReader()
+        {
+            bool hasText = !string.IsNullOrWhiteSpace(script.Text);
+            open.IsEnabled = hasText;
+            camera.IsEnabled = hasText;
+            if (consoleControls != null) consoleControls.Play.IsEnabled = hasText;
+            if (readerControls != null) readerControls.Play.IsEnabled = hasText;
+        }
         readerTimer.Tick += (_, _) =>
         {
             if (readerScroll == null || readerScroll.ScrollableHeight <= 0) { PauseReader(); return; }
@@ -51,21 +68,25 @@ public sealed partial class MainWindow
             }
             scriptCount.Text = $"{count:N0} / 32,000";
             if (readerText != null) readerText.Text = script.Text;
+            EnableReader();
             Seek(0);
         };
-        scriptCount.Text = "0 / 32,000";
-        var pageBody = Stack(
-            Card(Stack(Heading("Presenter only"), Wrap(PrivacyNotice()),
-                Wrap("Type, paste or drop one UTF-8 text or Markdown file. Edits pause and rewind. Stage keeps scripts in memory only. A Workset can save the path if you ask. By camera moves the reader to the top of this screen without camera access."),
-                Line(ActionButton("Import…", ImportScript), Command("Open reader", OpenReader, true),
-                    Command("By camera", CenterReader), ActionButton("Clear…", async () =>
-                    {
-                        if (script.Text.Length > 0 && await ConfirmAsync("Clear script?", "This script has no saved copy in Stage.", "Clear"))
-                            script.Text = "";
-                    })), script, scriptCount)),
-            Card(Stack(Heading("Playback"), PlaybackBar(false),
-                Wrap("Speed is measured in points per second. In the reader: Space plays or pauses, Home rewinds, Esc closes. Scroll over the text to seek."))));
+        var composer = Card(Stack(RustyUi.Cells((Heading("Private script"), 1.5), (scriptCount, 1)),
+            RustyUi.Toolbar(ActionButton("Import…", ImportScript), clear), script,
+            Lines(Hint("Type, paste or drop one UTF-8 text or Markdown file. Edits pause and rewind."),
+                Hint("Scripts stay in memory only. A Workset can save the path if you ask."))));
+        readerStatus.Style = StyleFor("Caption");
+        var playback = Card(Stack(RustyUi.Cells((Heading("Playback"), 1), (readerStatus, 1)),
+            RustyUi.Toolbar(open, camera),
+            Hint("By camera positions the private reader at the top of this screen without accessing your camera."),
+            PlaybackBar(false), Hint("Speed is measured in points per second."),
+            RustyUi.Inset(Lines(Wrap("Reader shortcuts"), Hint("Space · Play or pause     Home · Rewind     Esc · Close"),
+                Hint("Scroll over the script to pause and seek.")))));
+        EnableReader();
+        composer.VerticalAlignment = playback.VerticalAlignment = VerticalAlignment.Top;
+        var pageBody = Stack(RustyUi.Inset(Wrap(PrivacyNotice())), RustyUi.Pair(composer, playback, 736, 1.52));
         var scroll = new ScrollViewer { Content = pageBody, AllowDrop = true };
+        scroll.SizeChanged += (_, args) => script.Height = Math.Clamp(args.NewSize.Height - 264, 220, 660);
         scroll.DragOver += (_, e) =>
         {
             if (busy || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
@@ -122,10 +143,10 @@ public sealed partial class MainWindow
 
     private StackPanel PlaybackBar(bool inReader)
     {
-        var seek = new Slider { Minimum = 0, Maximum = 1, StepFrequency = 0.001, Value = position };
+        var seek = new Slider { Minimum = 0, Maximum = 1, StepFrequency = 0.001, Value = position, IsThumbToolTipEnabled = false };
         AutomationProperties.SetName(seek, "Script position");
         var controls = new ReaderControls(Command("Play", ToggleReader, true), seek,
-            Number("Speed", speed, 5, 180), Number("Font", fontSize, 18, 72));
+            Number("Speed", speed, 5, 180), Number("Font size", fontSize, 18, 72), RustyUi.Cell("0%", numeric: true));
         if (inReader) readerControls = controls;
         else consoleControls = controls;
         seek.ValueChanged += (_, e) => { if (!syncing) Seek(e.NewValue); };
@@ -142,10 +163,13 @@ public sealed partial class MainWindow
             if (readerText != null) readerText.FontSize = fontSize;
             SyncPlayback();
         };
-        var buttons = Line(controls.Play, Command("Rewind", () => Seek(0)), controls.Speed, controls.Font);
+        var buttons = RustyUi.Toolbar(controls.Play, Command("Rewind", () => Seek(0)));
+        var numbers = RustyUi.Cells((controls.Speed, 1), (controls.Font, 1));
+        var progress = RustyUi.Cells((seek, inReader ? 8 : 4), (controls.Progress, 1));
         if (inReader) buttons.Children.Add(Command("By camera", CenterReader));
+        buttons.VerticalAlignment = VerticalAlignment.Bottom;
         SyncPlayback();
-        return Stack(buttons, seek);
+        return inReader ? Lines(RustyUi.Pair(buttons, numbers, 490, 1.22), progress) : Stack(buttons, progress, numbers);
     }
 
     private void OpenReader()
@@ -180,7 +204,7 @@ public sealed partial class MainWindow
             SyncPlayback();
         };
         body.Children.Add(scroll);
-        var controls = Stack(PlaybackBar(true), Caption(excluded ?
+        var controls = Lines(PlaybackBar(true), Hint(excluded ?
             "Private · share only Rusty Stage — Output" : "Capture exclusion unavailable · never share this window"));
         Grid.SetRow(controls, 1);
         body.Children.Add(controls);
@@ -228,10 +252,15 @@ public sealed partial class MainWindow
         syncing = true;
         try
         {
+            string status = reader == null ? "Reader closed" : readerTimer.IsEnabled ? "Playing" : position >= 1 ? "Finished" : "Paused";
+            if (readerStatus.Text != status) readerStatus.Text = status;
+            string progress = $"{position:P0}";
             void Sync(ReaderControls? controls)
             {
                 if (controls == null) return;
-                controls.Play.Content = readerTimer.IsEnabled ? "Pause" : position >= 1 ? "Replay" : "Play";
+                string action = readerTimer.IsEnabled ? "Pause" : position >= 1 ? "Replay" : "Play";
+                if (!action.Equals(controls.Play.Content)) controls.Play.Content = action;
+                if (controls.Progress.Text != progress) controls.Progress.Text = progress;
                 controls.Position.Value = position;
                 if (controls.Speed.Value != speed) controls.Speed.Value = speed;
                 if (controls.Font.Value != fontSize) controls.Font.Value = fontSize;
