@@ -76,6 +76,13 @@ Global shortcuts register only while the output is open. Check the console for c
 - Up to nine layouts, eight regions per layout, 16 masks per window per layout. Composed at 1280 × 720 SDR with letterboxing, sampled up to 10 times per second. Repeated regions share a window capture and cropped GPU readback. Sources are capped at 8192 pixels per side and 24 million pixels in aggregate. Use smaller windows if needed.
 - Requires Windows 10 version 1903 or later with Windows Graphics Capture and D3D11; current Windows 11 is recommended. Windows may mark captured windows with a border. Protected, unsupported or fully off-screen windows can return blank frames. Keep the output on an active display.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
