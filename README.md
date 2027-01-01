@@ -1,5 +1,10 @@
 <p align="center"><img src="docs/images/banner.svg" width="100%" alt="Rusty Stage: Compose a private presentation window for screen sharing"></p>
 <h1 align="center"><img src="docs/images/icon.svg" width="40" height="40" align="middle" alt=""> Rusty Stage</h1>
+<p align="center">
+  <a href="https://github.com/rusty-win-tools/Stage/actions/workflows/windows.yml"><img src="https://github.com/rusty-win-tools/Stage/actions/workflows/windows.yml/badge.svg?branch=main" alt="Windows CI and release"></a>
+  <a href="https://github.com/rusty-win-tools/Stage/actions/workflows/security.yml"><img src="https://github.com/rusty-win-tools/Stage/actions/workflows/security.yml/badge.svg?branch=main" alt="Repository security"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
 <p align="center"><a href="#windows-downloads">Install</a> &middot; <a href="#present">Present</a> &middot; <a href="#build">Build</a> &middot; <a href="https://github.com/rusty-win-tools/Stage/blob/main/docs/images/icon.ico?raw=true">Windows icon</a></p>
 
 Stage is a presenter console with a separate, resizable Windows output. **Share only the window named `Rusty Stage — Output`**, never the console or your entire display.
@@ -14,12 +19,12 @@ Choose the download that matches **Settings > System > About > System type**. No
 | Windows on Arm (ARM64) | [Install ARM64](https://github.com/rusty-win-tools/Stage/releases/latest/download/Stage-windows-arm64.msi) | [ARM64 ZIP](https://github.com/rusty-win-tools/Stage/releases/latest/download/Stage-windows-arm64.zip) |
 
 - **Installer:** Close the app before updating. Run the MSI, then open **Rusty Stage** from Start. It installs for your account only. Uninstall in **Settings > Apps** without removing your data or portable copies.
-- **Portable:** Extract the ZIP to a folder and run `Stage.exe`. No setup is required.
+- **Portable:** Extract the **entire ZIP** into a new folder and run `Stage.exe`. Keep `rusty-stage-engine.exe`, the runtime, resources and subfolders together.
 
-The [latest release](https://github.com/rusty-win-tools/Stage/releases/latest) includes standalone executables and checksums.
-To verify an MSI, ZIP or EXE, open PowerShell in your download folder and run
-`Get-FileHash .\Stage-windows-x64.msi -Algorithm SHA256`, replacing the filename with yours.
-Compare the hash with the entry for that filename in `SHA256SUMS.txt` from the same release.
+Both formats contain the WinUI 3 app, its local Rust engine, .NET and the Windows App SDK.
+`Stage.exe` alone is not a portable copy. To check the download in PowerShell, run
+`Get-FileHash .\Stage-windows-x64.msi -Algorithm SHA256`, replacing the filename with your MSI or ZIP.
+Compare the hash with the entry in [SHA256SUMS.txt](https://github.com/rusty-win-tools/Stage/releases/latest/download/SHA256SUMS.txt) from the same release.
 
 ## Present
 
@@ -67,7 +72,7 @@ Global shortcuts register only while the output is open. Check the console for c
 
 - Only windows you explicitly choose are captured, using Windows Graphics Capture. There is no desktop capture, search for replacement windows, recording, audio, upload or telemetry. Stage excludes its process from the picker and rechecks eligibility during capture. It marks the private console and reader for exclusion by Mosaic and requests Windows capture exclusion for both. This exclusion is best effort, not a guarantee against other capture tools.
 - Masks are fixed to source coordinates and apply to all crops of that window **in the current layout**. They move with zoom and pan, not with text, document scrolling, tabs or notifications. Inspect changing content carefully. A source size change blacks its region until you review it via **Crop & masks**. Closed, hidden, minimized and unavailable sources go black in live output. Restore or **Reconnect** them. Frozen output intentionally retains the old image.
-- Layout settings autosave to `%LOCALAPPDATA%\Stage\layouts.json`: names, labels, positions, crops, masks, visibility, zoom, spotlight choices and dimming. Existing layouts start without dimming. Window handles, captured titles, frames and live state are not saved. Restarting requires explicitly reconnecting each region. An unreadable file is preserved and saving is disabled; close Stage and move it aside to reset.
+- Layout settings autosave to `%LOCALAPPDATA%\Rusty\Stage.WinUI\layouts.json`: names, labels, positions, crops, masks, visibility, zoom, spotlight choices and dimming. Existing layouts start without dimming. Window handles, captured titles, frames and live state are not saved. Restarting requires explicitly reconnecting each region. An unreadable file is preserved and saving is disabled; close Stage and move it aside to reset.
 - Up to nine layouts, eight regions per layout, 16 masks per window per layout. Composed at 1280 × 720 SDR with letterboxing, sampled up to 10 times per second. Repeated regions share a window capture and cropped GPU readback. Sources are capped at 8192 pixels per side and 24 million pixels in aggregate. Use smaller windows if needed.
 - Requires Windows 10 version 1903 or later with Windows Graphics Capture and D3D11; current Windows 11 is recommended. Windows may mark captured windows with a border. Protected, unsupported or fully off-screen windows can return blank frames. Keep the output on an active display.
 
@@ -81,22 +86,27 @@ Press **Ctrl+Alt+J** again to pick up at the next step. A step changes the view;
 it never automatically runs a command. Up to 24 worksets are stored locally in
 `worksets.txt` alongside appearance settings.
 
-## WinUI 3 preview
+## WinUI 3 and local builds
 
-The optional WinUI 3 interface uses a local Rust engine. It stores its own settings
-and Worksets under `%LOCALAPPDATA%\Rusty\Stage.WinUI`. The release downloads
-still use the original interface; some features and shortcuts differ.
+The Windows downloads use WinUI 3 and a local Rust engine. Settings and
+Worksets live in `%LOCALAPPDATA%\Rusty\Stage.WinUI`, separate from the classic app.
 
-From the repository root, with the .NET 10 SDK, Windows App Runtime 2, stable Rust
+For a framework-dependent build, use the .NET 10 SDK, Windows App Runtime 2, stable Rust
 for MSVC, Visual C++ tools and the Windows SDK:
 
 ```powershell
-dotnet build .\winui\RustyStage.csproj -c Release -r win-x64
+dotnet build .\winui\RustyStage.csproj -c Release -r win-x64 -p:Platform=x64
 cargo test --locked --release --manifest-path .\winui\engine\Cargo.toml
 ```
 
-Open `RustyStage.exe` in the build output. Keep `rusty-stage-engine.exe` and
+Open `Stage.exe` in the build output. Keep `rusty-stage-engine.exe` and
 the other output files beside it. Press **Ctrl+Alt+J** for Worksets and help.
+
+For a self-contained build, run `.\release.ps1` from the repository root.
+It checks the Rust engine, publishes the WinUI project and verifies the ZIP
+under `dist`. The root Cargo project also contains the classic interface.
+GitHub Actions builds x64 and ARM64, checks the installers against the ZIPs,
+and publishes both formats and checksums only for the PR merge at the tip of `main`.
 
 ## Build
 
@@ -112,7 +122,7 @@ Default tests cover synthetic composition, spotlight and mask behavior, layout c
 
 ### Build the Windows installer
 
-From the repository root in PowerShell 7.3 or later, with the .NET 8 SDK or newer:
+From the repository root in PowerShell 7.3 or later, with the .NET 10 SDK:
 
 ```powershell
 .\release.ps1 -Architecture x64
@@ -120,5 +130,5 @@ From the repository root in PowerShell 7.3 or later, with the .NET 8 SDK or newe
 ```
 
 Use `arm64` in both commands for Windows on Arm. The installer script restores WiX 5.0.2
-in a temporary folder and checks the packaged executable against the ZIP before writing
+in a temporary folder and checks every installed file against the ZIP before writing
 the MSI to `dist`.
